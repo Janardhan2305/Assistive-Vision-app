@@ -1,13 +1,9 @@
 /* =========================================================================
- * app.js (Full logic for upload, history, and voice)
+ * app.js (UPDATED to handle video playback)
  * ========================================================================= */
 
-// Note: API_URL is now a relative path.
-// This allows it to work from http://localhost:3000
-// without causing CORS errors.
-const API_URL = '/api'; 
+const API_URL = 'http://localhost:3000/api';
 let activePage = 'login';
-let currentAudioPlayer = null; // Global reference to the audio player
 
 /* =========================================================================
  * Core Helpers (Speech, Sound)
@@ -185,17 +181,6 @@ function showPage(name) {
     console.error(`Page "${name}" not found.`);
     return;
   }
-  
-  // Clear any existing audio player when changing pages
-  if (currentAudioPlayer) {
-      currentAudioPlayer.pause();
-      document.getElementById('audio-player-container').innerHTML = '';
-      currentAudioPlayer = null;
-  }
-  // Clear any old results
-  document.getElementById('detection-results').textContent = '';
-
-
   activePage = name;
   Object.keys(pages).forEach((k) => pages[k].classList.add('hidden'));
   pages[name].classList.remove('hidden');
@@ -203,22 +188,26 @@ function showPage(name) {
   pages[name].focus();
   updateNavUI();
   playBeep(600, 150);
-  
   const navHint = " Say 'help' for commands.";
-  let pageTitle = "";
   
+  // Clear players when navigating away from upload page
+  if (name !== 'upload') {
+    document.getElementById('audio-player-container').innerHTML = '';
+    document.getElementById('video-player-container').innerHTML = '';
+  }
+  
+  // Specific page logic
   switch (name) {
-    case 'home': pageTitle = 'Home page.'; break;
-    case 'project': pageTitle = 'About page.'; break;
-    case 'login': pageTitle = 'Login page.'; break;
-    case 'register': pageTitle = 'Register page.'; break;
-    case 'upload': pageTitle = 'Upload page.'; break;
+    case 'home': speak('Home page.' + navHint); break;
+    case 'project': speak('About page.' + navHint); break;
+    case 'login': speak('Login page.' + navHint); break;
+    case 'register': speak('Register page.' + navHint); break;
+    case 'upload': speak('Upload page.'.concat(navHint)); break;
     case 'history': 
-      pageTitle = 'History page.'; 
-      loadHistory(); // Load history when switching to this page
+      speak('History page.' + navHint); 
+      loadHistory(); // Load history when page is shown
       break;
   }
-  speak(pageTitle + navHint);
 }
 
 /* =========================================================================
@@ -351,40 +340,70 @@ function bindMicButtons() {
 }
 
 /* =========================================================================
- * NEW: Upload and History Logic
+ * Application Logic (Upload, History, Results)
  * ========================================================================= */
 
-const resultsEl = document.getElementById('detection-results');
-const audioContainerEl = document.getElementById('audio-player-container');
+// --- UPDATED: This function now shows both video and audio results ---
+function showResults(job_id) {
+  const audioContainer = document.getElementById('audio-player-container');
+  const videoContainer = document.getElementById('video-player-container');
+  const resultsEl = document.getElementById('detection-results');
 
-function playAudioFeedback(audioSrc, announceText) {
-  // Clear any previous player
-  if (currentAudioPlayer) {
-    currentAudioPlayer.pause();
-  }
-  audioContainerEl.innerHTML = '';
+  // Construct URLs based on the job_id
+  const audioUrl = `/api/results/${job_id}/final_audio.mp3`;
+  const videoUrl = `/api/results/${job_id}/final_video.mp4`;
   
-  // Announce and play
-  speak(announceText, {}, () => {
-    const audio = new Audio(audioSrc);
-    audio.controls = true;
-    audio.autoplay = true;
-    audio.classList.add('w-full', 'rounded-lg', 'shadow-inner');
-    audio.addEventListener('error', () => {
-        console.error('Error playing audio file:', audioSrc);
-        resultsEl.textContent = 'Error: Could not play the generated audio file.';
-        speak('Sorry, I encountered an error and cannot play the audio file.');
-    });
-    audioContainerEl.appendChild(audio);
-    currentAudioPlayer = audio;
-  });
+  resultsEl.textContent = 'Processing complete. Playing results.';
+  
+  // Create video player
+  videoContainer.innerHTML = `
+    <h3 class="text-lg font-bold text-teal-700 mb-2">Processed Video</h3>
+    <video controls autoplay muted playsinline class="w-full rounded-lg shadow-md bg-gray-100" src="${videoUrl}" aria-label="Processed video with object detections">
+      Your browser does not support the video tag.
+    </video>
+  `;
+  
+  // Create audio player
+  audioContainer.innerHTML = `
+    <h3 class="text-lg font-bold text-teal-700 mt-4 mb-2">Audio Description</h3>
+    <audio controls autoplay class="w-full" src="${audioUrl}" aria-label="Audio descriptions of detected objects">
+      Your browser does not support the audio tag.
+    </audio>
+  `;
 }
 
-async function handleVideoUpload() {
+// --- NEW: Separate function for demo audio ---
+function playDemoAudio() {
+  const audioContainer = document.getElementById('audio-player-container');
+  const videoContainer = document.getElementById('video-player-container');
+  const resultsEl = document.getElementById('detection-results');
+  
+  // Clear any previous results
+  videoContainer.innerHTML = '';
+  resultsEl.textContent = 'Playing demo audio.';
+  
+  const audioUrl = '/api/demo/demo_audio.mp3';
+  audioContainer.innerHTML = `
+    <h3 class="text-lg font-bold text-teal-700 mt-4 mb-2">Audio Description</h3>
+    <audio controls autoplay class="w-full" src="${audioUrl}" aria-label="Demo audio descriptions">
+      Your browser does not support the audio tag.
+    </audio>
+  `;
+  speak('Playing demo audio.');
+}
+
+async function handleVideoUpload(e) {
   const fileInput = document.getElementById('video-input');
   const file = fileInput.files[0];
+  const resultsEl = document.getElementById('detection-results');
+  const token = localStorage.getItem('authToken');
+
   if (!file) {
-    speak("Please select a video file first.");
+    speak('Please select a video file first.');
+    return;
+  }
+  if (!token) {
+    speak('You must be logged in to upload.');
     return;
   }
 
@@ -394,113 +413,106 @@ async function handleVideoUpload() {
   const formData = new FormData();
   formData.append('video', file);
 
+  try {
+    const response = await fetch(`${API_URL}/upload`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`
+      },
+      body: formData
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error('Upload failed:', data.message);
+      resultsEl.textContent = `Upload failed: ${data.message}`;
+      speak(`Upload failed. ${data.message}`);
+      return;
+    }
+
+    // --- UPDATED: Call the new results function ---
+    speak("Processing complete. Playing results.");
+    showResults(data.job_id);
+
+  } catch (error) {
+    console.error('Upload failed:', error);
+    resultsEl.textContent = 'Upload failed: Could not connect to the server.';
+    speak('Upload failed. Could not connect to the server.');
+  }
+}
+
+// --- UPDATED: loadHistory now creates a "Play Video" button ---
+async function loadHistory() {
+  const list = document.getElementById('history-list');
   const token = localStorage.getItem('authToken');
+  list.innerHTML = ''; // Clear old list
+
   if (!token) {
-    speak('Error: You are not logged in.');
-    showPage('login');
+    list.innerHTML = '<li>Please log in to see your history.</li>';
     return;
   }
 
   try {
-    const response = await fetch(`${API_URL}/upload`, {
-      method: 'POST',
-      body: formData,
-      headers: {
-        'Authorization': `Bearer ${token}`
-        // 'Content-Type': 'multipart/form-data' is set automatically by fetch with FormData
-      }
+    const response = await fetch(`${API_URL}/history`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    
+    if (!response.ok) {
+        if (response.status === 401) logoutUser(); // Token expired
+        throw new Error('Could not fetch history.');
+    }
+
+    const historyItems = await response.json();
+
+    if (historyItems.length === 0) {
+      list.innerHTML = '<li class="text-teal-800">You have no upload history.</li>';
+      return;
+    }
+
+    historyItems.forEach(item => {
+      const li = document.createElement('li');
+      li.className = 'p-4 border border-teal-200 rounded-lg bg-white shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-3';
+      
+      const textContent = document.createElement('div');
+      textContent.className = 'flex-1';
+      
+      const title = document.createElement('span');
+      title.className = 'font-bold text-teal-800 block';
+      title.textContent = item.originalName;
+      
+      const date = document.createElement('span');
+      date.className = 'text-sm text-teal-600 block';
+      date.textContent = `Uploaded: ${new Date(item.timestamp).toLocaleString()}`;
+      
+      textContent.appendChild(title);
+      textContent.appendChild(date);
+      li.appendChild(textContent);
+
+      const buttonContainer = document.createElement('div');
+      buttonContainer.className = 'flex gap-2 flex-shrink-0';
+
+      // --- UPDATED: Both buttons now go to the upload page and show results ---
+      const playBtn = document.createElement('button');
+      playBtn.textContent = 'Play Results';
+      playBtn.className = 'bg-teal-500 text-white py-1 px-3 rounded-full font-semibold text-sm hover:bg-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400';
+      playBtn.setAttribute('aria-label', `Play results for ${item.originalName}`);
+      playBtn.onclick = () => {
+        showPage('upload');
+        speak(`Loading results for ${item.originalName}`);
+        showResults(item.job_id); // This function shows both video and audio
+      };
+      
+      buttonContainer.appendChild(playBtn);
+      li.appendChild(buttonContainer);
+      list.appendChild(li);
     });
 
-    const data = await response.json(); // Try to parse response as JSON
-
-    if (!response.ok) {
-      // Use the error message from the server's JSON response
-      console.error('Upload failed:', data.message || 'Unknown error');
-      resultsEl.textContent = `Upload failed: ${data.message || 'Check console for details.'}`;
-      speak(`Upload failed. ${data.message || 'An unknown error occurred.'}`);
-      return;
-    }
-
-    // Success!
-    resultsEl.textContent = 'Processing complete! Playing audio...';
-    // Construct the audio URL. e.g., /api/results/JOB_ID/final_audio.mp3
-    const audioUrl = `${API_URL}/results/${data.job_id}/final_audio.mp3`;
-    playAudioFeedback(audioUrl, 'Processing complete. Playing audio results.');
-
   } catch (error) {
-    console.error('Upload failed:', error);
-    // This catches network errors OR JSON parsing errors (like the '<!DOCTYPE' error)
-    resultsEl.textContent = 'Upload failed. The server gave an unexpected response. Please try again.';
-    speak('Upload failed. The server gave an unexpected response. Please try again.');
+    console.error('Failed to load history:', error);
+    list.innerHTML = '<li>Error loading history.</li>';
   }
 }
-
-function handleDemo() {
-    resultsEl.textContent = 'Playing demo audio...';
-    // This path works because server.js serves the 'demo' folder at '/api/demo'
-    const demoAudioUrl = `${API_URL}/demo/demo_audio.mp3`;
-    playAudioFeedback(demoAudioUrl, 'Playing demo audio.');
-}
-
-async function loadHistory() {
-    const listEl = document.getElementById('history-list');
-    listEl.innerHTML = '<li class="text-teal-700">Loading history...</li>';
-    
-    const token = localStorage.getItem('authToken');
-    if (!token) {
-      listEl.innerHTML = '<li class="text-red-600">You must be logged in to view history.</li>';
-      return;
-    }
-
-    try {
-        const response = await fetch(`${API_URL}/history`, {
-            headers: { 'Authorization': `Bearer ${token}` }
-        });
-
-        if (!response.ok) {
-            listEl.innerHTML = '<li class="text-red-600">Could not load history.</li>';
-            return;
-        }
-
-        const historyItems = await response.json();
-        
-        if (historyItems.length === 0) {
-            listEl.innerHTML = '<li class="text-teal-700">You have no upload history.</li>';
-            return;
-        }
-        
-        listEl.innerHTML = ''; // Clear loading message
-        historyItems.forEach(item => {
-            const li = document.createElement('li');
-            li.className = 'bg-white p-4 rounded-lg shadow flex justify-between items-center';
-            
-            const text = document.createElement('span');
-            text.className = 'font-medium text-teal-800';
-            text.textContent = `${item.originalName} (Uploaded: ${new Date(item.timestamp).toLocaleString()})`;
-            
-            const playBtn = document.createElement('button');
-            playBtn.textContent = 'Play Audio';
-            playBtn.className = 'bg-teal-500 text-white py-1 px-3 rounded-full font-bold text-sm hover:bg-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-400';
-            playBtn.setAttribute('aria-label', `Play audio for ${item.originalName}`);
-            playBtn.onclick = () => {
-                const audioUrl = `${API_URL}/results/${item.job_id}/final_audio.mp3`;
-                // Switch to upload page to show the player, then play audio
-                showPage('upload');
-                resultsEl.textContent = `Playing history item: ${item.originalName}`;
-                playAudioFeedback(audioUrl, `Playing audio for ${item.originalName}.`);
-            };
-            
-            li.appendChild(text);
-            li.appendChild(playBtn);
-            listEl.appendChild(li);
-        });
-
-    } catch (error) {
-        console.error('Error fetching history:', error);
-        listEl.innerHTML = '<li class="text-red-600">An error occurred while fetching history.</li>';
-    }
-}
-
 
 /* =========================================================================
  * Event Listeners and Initialization
@@ -532,13 +544,9 @@ window.addEventListener('load', () => {
   document.getElementById('to-register').addEventListener('click', () => showPage('register'));
   document.getElementById('to-login').addEventListener('click', () => showPage('login'));
   
-  // Loop now handles the logout button correctly
   Object.keys(navButtons).forEach(key => {
     const button = navButtons[key];
-    if (!button) {
-        console.error(`Navigation button with id 'nav-${key}' not found.`);
-        return; // Safety check
-    }
+    if (!button) return; 
 
     if (key === 'logout') {
       button.addEventListener('click', () => {
@@ -564,7 +572,7 @@ window.addEventListener('load', () => {
   
   // Bind upload and demo buttons
   document.getElementById('upload-btn').addEventListener('click', handleVideoUpload);
-  document.getElementById('demo-btn').addEventListener('click', handleDemo);
+  document.getElementById('demo-btn').addEventListener('click', playDemoAudio);
 
   // --- Initial Page Load ---
   if (isLoggedIn()) {
