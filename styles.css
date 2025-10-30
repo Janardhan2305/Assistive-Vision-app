@@ -1,0 +1,16 @@
+/*
+  This file ('styles.css') is for your custom CSS rules.
+  
+  Most of the application's styling is handled by Tailwind CSS (loaded in index.html).
+  This file is for base styles, fallbacks, or any custom classes 
+  you want to create that Tailwind doesn't provide.
+*/
+
+body {
+  /* These base styles are also set by Tailwind, but
+     serve as a good fallback. */
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
