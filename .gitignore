@@ -116,3 +116,19 @@ $RECYCLE.BIN/
 /frontend/node_modules/
 /frontend/build/
 /node_modules/
+
+# =========================
+# Project-specific ignores
+# =========================
+
+# Model weights (large files)
+models/*.pt
+
+# Results and output data
+results/
+
+# Uploaded media or input files
+uploads/
+
+# Temporary analysis files
+allfiles.txt
