@@ -1,64 +1,49 @@
 /* =========================================================================
- * app.js (WITH Language Support & Offline Audio)
+ * app.js
  * ========================================================================= */
 
+// --- CONFIGURATION ---
 const API_URL = 'http://localhost:3000/api';
 let activePage = 'login';
+let currentAudio = null; // Global reference to the currently playing audio
 
-/* =========================================================================
- * JWT Helper
- * ========================================================================= */
+// --- SPEECH & SOUND HELPERS ---
 
-// NEW: Decodes the JWT token to get user info
-function parseJwt(token) {
-  try {
-    const base64Url = token.split('.')[1];
-    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
-    );
-    return JSON.parse(jsonPayload);
-  } catch (e) {
-    console.error('Failed to parse JWT', e);
-    return null;
-  }
-}
-
-// NEW: Gets the saved language for TTS/STT
-function getUserLanguage() {
-  return localStorage.getItem('userLanguage') || 'en-US'; // 'en-US' is fallback
-}
-// NEW: Gets language code for API
-function getLanguageCode() {
-  return localStorage.getItem('userLanguageCode') || 'en'; // 'en' is fallback
-}
-
-/* =========================================================================
- * Core Helpers (Speech, Sound)
- * ========================================================================= */
-
+/**
+ * Speaks text using the browser's speech synthesis.
+ * @param {string} text - The text to speak.
+ * @param {object} [opts={}] - Options (lang, rate).
+ * @param {function} [onEndCallback=null] - Callback to run when speech finishes.
+ */
 function speak(text, opts = {}, onEndCallback = null) {
   if (!('speechSynthesis' in window)) {
+    console.warn("Speech synthesis not supported.");
     if (onEndCallback) onEndCallback();
     return;
   }
-  window.speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(text);
   
-  // UPDATED: Use the user's saved language
-  u.lang = getUserLanguage(); 
+  // Cancel any ongoing speech
+  window.speechSynthesis.cancel();
+  
+  const u = new SpeechSynthesisUtterance(text);
+  // Voice navigation commands are now always English
+  u.lang = opts.lang || 'en-IN';
   u.rate = opts.rate || 1;
   
   if (onEndCallback) {
     u.onend = onEndCallback;
   }
+  
   window.speechSynthesis.speak(u);
 }
 
-function playBeep(frequency = 880, duration = 200, callback) {
+/**
+ * Plays a simple beep sound.
+ * @param {number} [frequency=880] - Beep frequency.
+ * @param {number} [duration=200] - Beep duration in ms.
+ * @param {function} [callback=null] - Callback to run after beep.
+ */
+function playBeep(frequency = 880, duration = 200, callback = null) {
   try {
     const audioContext = new (window.AudioContext || window.webkitAudioContext)();
     const oscillator = audioContext.createOscillator();
@@ -74,57 +59,86 @@ function playBeep(frequency = 880, duration = 200, callback) {
       setTimeout(callback, duration + 50);
     }
   } catch (e) {
-    console.warn('Could not play beep', e);
+    console.warn("Could not play beep", e);
     if (callback) {
       callback();
     }
   }
 }
 
-function listenOnce(callback, timeoutMs = 10000) {
+/**
+ * Listens for a single voice command.
+ * @param {function} callback - Function to call with the transcribed text.
+ */
+function listenOnce(callback) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) {
-    speak('Sorry, your browser does not support speech recognition.');
+    speak("Sorry, your browser does not support speech recognition.");
     return;
   }
-  const r = new SR();
   
-  // UPDATED: Use the user's saved language
-  r.lang = getUserLanguage();
+  const r = new SR();
+  r.lang = 'en-IN'; // Always listen for English
   r.interimResults = false;
   r.maxAlternatives = 1;
-  
   let didFinish = false;
+  
   r.onresult = (ev) => {
     didFinish = true;
-    const t = ev.results[0][0].transcript.trim();
-    callback(t.toLowerCase());
+    const t = ev.results[0][0].transcript.trim().toLowerCase();
+    callback(t);
   };
+  
   r.onerror = (ev) => {
     console.warn('SR error', ev.error);
-    if (ev.error !== 'no-speech') {
-      speak('Sorry, I had trouble with the microphone. Please try again.');
+    if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
+      speak("Sorry, I had trouble with the microphone. Please try again.");
     }
-    callback('');
+    if (!didFinish) {
+        didFinish = true;
+        callback('');
+    }
   };
+  
   r.onend = () => {
     if (!didFinish) callback('');
   };
+  
   try {
     r.start();
-    setTimeout(() => {
-      try { r.stop(); } catch (e) {}
-    }, timeoutMs);
   } catch (e) {
     console.warn('Could not start recognition', e);
   }
 }
 
-/* =========================================================================
- * Client-Side Authentication (API Communication)
- * ========================================================================= */
+// --- AUTHENTICATION & API ---
 
-// UPDATED: Now sends language
+/**
+ * Decodes a JWT token to get payload.
+ * @param {string} token - The JWT token.
+ * @returns {object|null} The decoded payload or null.
+ */
+function decodeToken(token) {
+    try {
+        const base64Url = token.split('.')[1];
+        const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+        const jsonPayload = decodeURIComponent(atob(base64).split('').map(function(c) {
+            return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
+        }).join(''));
+        return JSON.parse(jsonPayload);
+    } catch (e) {
+        console.error("Failed to decode token", e);
+        return null;
+    }
+}
+
+/**
+ * Handles user registration.
+ * @param {string} username
+ * @param {string} password
+ * @param {string} language - e.g., 'en-IN', 'hi-IN'
+ * @returns {boolean} True on success.
+ */
 async function handleRegistration(username, password, language) {
   try {
     const response = await fetch(`${API_URL}/register`, {
@@ -146,6 +160,12 @@ async function handleRegistration(username, password, language) {
   }
 }
 
+/**
+ * Handles user login.
+ * @param {string} username
+ * @param {string} password
+ * @returns {boolean} True on success.
+ */
 async function handleLogin(username, password) {
   try {
     const response = await fetch(`${API_URL}/login`, {
@@ -159,24 +179,18 @@ async function handleLogin(username, password) {
       return false;
     }
     
-    // UPDATED: Save token AND decoded user info
+    // Store token and user info from decoded token
     localStorage.setItem('authToken', data.token);
-    const userInfo = parseJwt(data.token);
-    if (userInfo) {
-      localStorage.setItem('username', userInfo.username);
-      localStorage.setItem('userLanguageCode', userInfo.language); // 'en', 'hi', 'te'
-      // Convert to speech-recognition standard codes
-      const langMap = {
-        'en': 'en-US',
-        'hi': 'hi-IN',
-        'te': 'te-IN'
-      };
-      localStorage.setItem('userLanguage', langMap[userInfo.language] || 'en-US');
+    const payload = decodeToken(data.token);
+    if (payload) {
+        // We still store the language for the *python script*
+        localStorage.setItem('userLang', payload.language); 
+        localStorage.setItem('username', payload.username);
+        speak(`Welcome back, ${payload.username}.`);
+    } else {
+         speak(data.message);
     }
-
-    // Greet user by name
-    const welcomeUser = localStorage.getItem('username') || '';
-    speak(`Welcome back, ${welcomeUser}.`);
+    
     return true;
   } catch (error) {
     console.error('Network or server error:', error);
@@ -185,32 +199,21 @@ async function handleLogin(username, password) {
   }
 }
 
+/**
+ * Logs the user out.
+ */
 function logoutUser() {
   localStorage.removeItem('authToken');
+  localStorage.removeItem('userLang');
   localStorage.removeItem('username');
-  localStorage.removeItem('userLanguage');
-  localStorage.removeItem('userLanguageCode');
-  speak('You have been logged out.');
+  speak("You have been logged out.");
 }
 
 function isLoggedIn() {
-  const token = localStorage.getItem('authToken');
-  if (!token) return false;
-  
-  // Check if token is expired
-  const userInfo = parseJwt(token);
-  if (userInfo && userInfo.exp * 1000 > Date.now()) {
-    return true;
-  }
-  
-  // If expired, clear it
-  logoutUser();
-  return false;
+  return localStorage.getItem('authToken') !== null;
 }
 
-/* =========================================================================
- * Page and UI Management
- * ========================================================================= */
+// --- UI & PAGE MANAGEMENT ---
 
 const pages = {
   home: document.getElementById('home-page'),
@@ -234,6 +237,9 @@ const navButtons = {
 const voiceNavBtn = document.getElementById('voice-nav-btn');
 const logoLink = document.getElementById('logo-home-link');
 
+/**
+ * Updates the navigation bar based on login state.
+ */
 function updateNavUI() {
   const loggedIn = isLoggedIn();
   navButtons.home.classList.toggle('hidden', !loggedIn);
@@ -243,146 +249,190 @@ function updateNavUI() {
   navButtons.logout.classList.toggle('hidden', !loggedIn);
   navButtons.login.classList.toggle('hidden', loggedIn);
   navButtons.register.classList.toggle('hidden', loggedIn);
+  
+  // Show/hide voice nav button
+  voiceNavBtn.classList.toggle('hidden', !loggedIn);
 }
 
+/**
+ * Hides all pages and shows the one with the specified name.
+ * @param {string} name - The key of the page to show.
+ */
 function showPage(name) {
   if (!pages[name]) {
     console.error(`Page "${name}" not found.`);
     return;
   }
   
-  // Clear old results
-  if (name !== 'upload' && name !== 'history') {
-    clearResults();
-  }
-  // Load history when navigating to that page
-  if (name === 'history' && isLoggedIn()) {
-      loadHistory();
-  }
-
+  // Stop any currently playing media
+  stopCurrentAudio();
+  
   activePage = name;
   Object.keys(pages).forEach((k) => pages[k].classList.add('hidden'));
   pages[name].classList.remove('hidden');
   pages[name].setAttribute('tabindex', '-1');
   pages[name].focus();
+  
   updateNavUI();
+  
+  // Clear old results
+  if (name !== 'upload' && name !== 'history') {
+    clearResults();
+  }
+  
+  // Load history if navigating to that page
+  if (name === 'history' && isLoggedIn()) {
+      loadHistory();
+  }
+  
   playBeep(600, 150);
   
-  // UPDATED: Multilingual page announcements
-  const navHint = {
-    'en': " Say 'help' for commands.",
-    'hi': " कमांड के लिए 'सहायता' कहें।",
-    'te': " ఆదేశాల కోసం 'సహాయం' అని చెప్పండి."
-  };
-  const pageTitles = {
-    'en': {'home': 'Home page.', 'project': 'About page.', 'login': 'Login page.', 'register': 'Register page.', 'upload': 'Upload page.', 'history': 'History page.'},
-    'hi': {'home': 'होम पेज।', 'project': 'अबाउट पेज।', 'login': 'लॉगिन पेज।', 'register': 'रजिस्टर पेज।', 'upload': 'अपलोड पेज।', 'history': 'हिस्ट्री पेज।'},
-    'te': {'home': 'హోమ్ పేజీ.', 'project': 'అబౌట్ పేజీ.', 'login': 'లాగిన్ పేజీ.', 'register': 'రిజిస్టర్ పేజీ.', 'upload': 'అప్‌లోడ్ పేజీ.', 'history': 'హిస్టరీ పేజీ.'}
-  };
+  // Speak in English
+  const navHint = " Say 'help' for commands.";
+  let pageTitle = `${name.charAt(0).toUpperCase() + name.slice(1)} page.`;
+  if (name === 'project') pageTitle = 'About page.';
   
-  const lang = getLanguageCode();
-  const title = (pageTitles[lang] || pageTitles['en'])[name];
-  const hint = navHint[lang] || navHint['en'];
-  
-  speak(title + hint);
+  speak(pageTitle + navHint);
 }
 
-/* =========================================================================
- * Voice Command Handling (Multilingual)
- * ========================================================================= */
 
-// NEW: Command maps for different languages
-const voiceCommands = {
-  'en': { 'help': 'help', 'read': 'read page', 'logout': 'logout', 'home': 'home', 'upload': 'upload', 'about': 'about', 'history': 'history', 'login': 'login', 'register': 'register', 'username': 'username', 'password': 'password', 'confirm': 'confirm password', 'submit': 'submit', 'detect': 'detect', 'demo': 'demo' },
-  'hi': { 'help': 'सहायता', 'read': 'पेज पढ़ो', 'logout': 'लॉगआउट', 'home': 'होम', 'upload': 'अपलोड', 'about': 'अबाउट', 'history': 'हिस्ट्री', 'login': 'लॉगिन', 'register': 'रजिस्टर', 'username': 'यूजर नेम', 'password': 'पासवर्ड', 'confirm': 'पासवर्ड कन्फर्म', 'submit': 'सबमिट', 'detect': 'डिटेक्ट', 'demo': 'डेमो' },
-  'te': { 'help': 'సహాయం', 'read': 'పేజీ చదువు', 'logout': 'లాగ్అవుట్', 'home': 'హోమ్', 'upload': 'అప్‌లోడ్', 'about': 'అబౌట్', 'history': 'హిస్టరీ', 'login': 'లాగిన్', 'register': 'రిజిస్టర్', 'username': 'యూజర్‌నేమ్', 'password': 'పాస్వర్డ్', 'confirm': 'పాస్వర్డ్ నిర్ధారించండి', 'submit': 'సబ్మిట్', 'detect': 'డిటెక్ట్', 'demo': 'డెమో' }
-};
+// --- VOICE COMMANDS & TRANSLATIONS ---
 
+/**
+ * Speaks the help message in English.
+ * --- UPDATED: Now page-aware ---
+ */
 function speakHelpMessage() {
   const loggedIn = isLoggedIn();
-  const lang = getLanguageCode();
+  let helpText = [
+      "Global commands are:",
+      "'Read page', 'Help'."
+  ];
   
-  const helpText = {
-    'en': { 'global': "Global commands are: 'Read page', 'Help'.", 'loggedIn': "You can say: 'Go to home', 'go to upload', 'go to about', 'go to history', or 'logout'.", 'loggedOut': "You can say: 'Go to login' or 'go to register'." },
-    'hi': { 'global': "ग्लोबल कमांड हैं: 'पेज पढ़ो', 'सहायता'।", 'loggedIn': "आप कह सकते हैं: 'होम पर जाओ', 'अपलोड पर जाओ', 'अबाउट पर जाओ', 'हिस्ट्री पर जाओ', या 'लॉगआउट'।", 'loggedOut': "आप कह सकते हैं: 'लॉगिन पर जाओ' या 'रजिस्टर पर जाओ'।"},
-    'te': { 'global': "గ్లోబల్ ఆదేశాలు: 'పేజీ చదువు', 'సహాయం'.", 'loggedIn': "మీరు చెప్పవచ్చు: 'హోమ్‌కి వెళ్ళు', 'అప్‌లోడ్‌కి వెళ్ళు', 'అబౌట్‌కి వెళ్ళు', 'హిస్టరీకి వెళ్ళు', లేదా 'లాగ్అవుట్'.", 'loggedOut': "మీరు చెప్పవచ్చు: 'లాగిన్‌కి వెళ్ళు' లేదా 'రిజిస్టర్‌కి వెళ్ళు'."}
-  };
-  
-  let commands = [(helpText[lang] || helpText['en']).global];
   if (loggedIn) {
-    commands.push((helpText[lang] || helpText['en']).loggedIn);
+    helpText.push("'Go to home', 'go to upload', 'go to about', 'go to history', or 'logout'.");
   } else {
-    commands.push((helpText[lang] || helpText['en']).loggedOut);
+    helpText.push("'Go to login' or 'go to register'.");
   }
-  speak(commands.join(' '));
+
+  // --- NEW: Page-specific help ---
+  helpText.push("For the current page:");
+  switch (activePage) {
+    case 'login':
+      helpText.push("You can say: 'fill username', 'fill password', or 'submit'.");
+      break;
+    case 'register':
+      helpText.push("You can say: 'fill username', 'fill password', 'fill confirm password', or 'submit'.");
+      break;
+    case 'upload':
+      helpText.push("You can say: 'choose file', 'upload and detect', or 'try demo'.");
+      break;
+    default:
+      helpText.push("There are no special commands for this page.");
+      break;
+  }
+  // --- END NEW ---
+
+  speak(helpText.join(' '));
 }
 
+/**
+ * Handles the main voice command logic.
+ * @param {string} command - The transcribed command.
+ */
 function handleVoiceCommand(command) {
-  console.log('DEBUG: Voice command heard ->', command);
+  console.log("DEBUG: Voice command heard ->", command);
   if (!command) { return; }
-  
-  const lang = getLanguageCode();
-  const cmdMap = voiceCommands[lang] || voiceCommands['en'];
+
   const c = command.toLowerCase();
+  
+  // All keywords are now English-only
+  if (c.includes('help')) { speakHelpMessage(); return; }
+  if (c.includes('read page')) { readCurrentPageElements(); return; }
+  if (c.includes('logout') && isLoggedIn()) { navButtons.logout.click(); return; }
 
-  if (c.includes(cmdMap.help)) { speakHelpMessage(); return; }
-  if (c.includes(cmdMap.read)) { readCurrentPageElements(); return; }
-  if (c.includes(cmdMap.logout) && isLoggedIn()) { navButtons.logout.click(); return; }
-
-  // Navigation
-  let navHandled = false;
-  // We check for all page keys
-  ['home', 'upload', 'about', 'history', 'login', 'register'].forEach(pageKey => {
-    // We check if the command includes the *keyword* for that page
-    if (cmdMap[pageKey] && c.includes(cmdMap[pageKey])) {
-      const isAuthPage = pageKey === 'login' || pageKey === 'register';
+  if (c.startsWith('go to') || c.startsWith('navigate')) {
+    let pageNameFound = null;
+    if (c.includes('home')) pageNameFound = 'home';
+    else if (c.includes('about') || c.includes('project')) pageNameFound = 'project';
+    else if (c.includes('upload')) pageNameFound = 'upload';
+    else if (c.includes('history')) pageNameFound = 'history';
+    else if (c.includes('login')) pageNameFound = 'login';
+    else if (c.includes('register')) pageNameFound = 'register';
+        
+    console.log("DEBUG: Page found in command ->", pageNameFound);
+    if (pageNameFound) {
+      const isAuthPage = pageNameFound === 'login' || pageNameFound === 'register';
       if (isLoggedIn() && !isAuthPage) {
-        speak(pageKey); showPage(pageKey);
+        speak(`Navigating to ${pageNameFound}.`);
+        showPage(pageNameFound);
       } else if (!isLoggedIn() && isAuthPage) {
-        speak(pageKey); showPage(pageKey);
+        speak(`Navigating to ${pageNameFound}.`);
+        showPage(pageNameFound);
       } else if (isLoggedIn() && isAuthPage) {
-        speak('You are already logged in.');
+        speak("You are already logged in.");
       } else {
-        speak('You must be logged in to access that page.');
+        speak("You must be logged in to access that page.");
       }
-      navHandled = true;
+    } else {
+      speak("Sorry, I could not find a valid page in that command.");
     }
-  });
-  if (navHandled) return;
+    return;
+  }
 
   // Page-specific commands
   let commandHandled = false;
+  
   switch (activePage) {
     case 'login':
-      if (c.includes(cmdMap.username)) { commandHandled = true; triggerMicFor('login-username'); }
-      else if (c.includes(cmdMap.password)) { commandHandled = true; triggerMicFor('login-password'); }
-      else if (c.includes(cmdMap.register)) { commandHandled = true; document.getElementById('to-register').click(); }
-      else if (c.includes(cmdMap.submit)) { commandHandled = true; document.querySelector('#login-form button[type="submit"]').click(); }
+      if (c.includes('username')) { commandHandled = true; triggerMicFor('login-username'); }
+      else if (c.includes('password')) { commandHandled = true; triggerMicFor('login-password'); }
+      else if (c.includes('register')) { commandHandled = true; document.getElementById('to-register').click(); }
+      else if (c.includes('submit') || c.includes('log in')) { commandHandled = true; document.querySelector('#login-form button[type="submit"]').click(); }
       break;
     case 'register':
-      if (c.includes(cmdMap.username)) { commandHandled = true; triggerMicFor('reg-username'); }
-      else if (c.includes(cmdMap.confirm)) { commandHandled = true; triggerMicFor('reg-confirm-password'); }
-      else if (c.includes(cmdMap.password)) { commandHandled = true; triggerMicFor('reg-password'); }
-      else if (c.includes(cmdMap.login)) { commandHandled = true; document.getElementById('to-login').click(); }
-      else if (c.includes(cmdMap.submit)) { commandHandled = true; document.querySelector('#register-form button[type="submit"]').click(); }
+      if (c.includes('username')) { commandHandled = true; triggerMicFor('reg-username'); }
+      else if (c.includes('confirm')) { commandHandled = true; triggerMicFor('reg-confirm-password'); }
+      else if (c.includes('password')) { commandHandled = true; triggerMicFor('reg-password'); }
+      else if (c.includes('login')) { commandHandled = true; document.getElementById('to-login').click(); }
+      else if (c.includes('submit')) { commandHandled = true; document.querySelector('#register-form button[type="submit"]').click(); }
       break;
     case 'upload':
-      if (c.includes(cmdMap.detect)) { commandHandled = true; document.getElementById('upload-btn').click(); }
-      else if (c.includes(cmdMap.demo)) { commandHandled = true; document.getElementById('demo-btn').click(); }
+      // --- NEW COMMANDS ---
+      if (c.includes('choose file') || c.includes('select file')) {
+        commandHandled = true;
+        document.getElementById('video-input').click();
+      }
+      // --- UPDATED COMMAND ---
+      else if (c.includes('upload and detect')) {
+        commandHandled = true;
+        document.getElementById('upload-btn').click();
+      }
+      else if (c.includes('demo')) {
+        commandHandled = true;
+        document.getElementById('demo-btn').click();
+      }
       break;
   }
   if (!commandHandled) {
-    speak('Sorry, that command was not recognized.');
+    speak("Sorry, that command was not recognized.");
   }
 }
 
+/**
+ * Starts the main voice navigation listener.
+ */
 function startVoiceNavigation() {
-  console.log('Starting voice navigation listener...');
-  speak('Listening.', {}, () => {
+  console.log("Starting voice navigation listener...");
+  speak("Listening.", {}, () => {
     playBeep(880, 200, () => listenOnce(handleVoiceCommand));
   });
 }
 
+/**
+ * Triggers the microphone for a specific form field.
+ * @param {string} fieldId - The ID of the input field.
+ */
 function triggerMicFor(fieldId) {
   const micBtn = document.querySelector(`button[data-target="${fieldId}"]`);
   if (micBtn) micBtn.click();
@@ -392,35 +442,41 @@ function triggerMicFor(fieldId) {
   }
 }
 
+/**
+ * Reads all interactive elements on the current page.
+ */
 function readCurrentPageElements() {
   const activePageElement = pages[activePage];
   if (!activePageElement) return;
-  const interactables = activePageElement.querySelectorAll('button:not([aria-hidden="true"]):not(:disabled), a, input, select');
-  if (interactables.length === 0) { speak('There are no interactive elements on this page.'); return; }
+  const interactables = activePageElement.querySelectorAll('button:not([aria-hidden="true"]):not(:disabled), a, input[type="text"], input[type="password"], input[type="file"], select');
+  if (interactables.length === 0) { speak("There are no interactive elements on this page."); return; }
+  
   let announcements = [`On this page, you have ${interactables.length} items:`];
   interactables.forEach((el) => {
     let text = el.getAttribute('aria-label') || el.title || el.textContent || el.name;
-    let type = 'item';
+    let label = el.id ? document.querySelector(`label[for="${el.id}"]`) : null;
+    if (label) text = label.textContent;
+    
     if (el.tagName === 'INPUT' || el.tagName === 'SELECT') {
-      let label = document.querySelector(`label[for="${el.id}"]`);
-      if (label) text = label.textContent;
-      type = 'form field for';
-    } else {
-      type = 'button for';
-    }
-    announcements.push(`${type} ${text}.`);
+      announcements.push(`A form field for ${text}.`);
+    } else { announcements.push(`A button for ${text}.`); }
   });
   speak(announcements.join(' '));
 }
 
+/**
+ * Binds click events to all microphone buttons.
+ */
 function bindMicButtons() {
   document.querySelectorAll('.mic-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const targetId = btn.dataset.target;
       const input = document.getElementById(targetId);
       if (!input) return;
+      
       let label = document.querySelector(`label[for="${targetId}"]`);
       let fieldName = label ? label.textContent : 'this field';
+      
       speak(`Please say the value for ${fieldName}`, {}, () => {
         playBeep(880, 200, () => {
           listenOnce((text) => {
@@ -436,169 +492,221 @@ function bindMicButtons() {
   });
 }
 
-/* =========================================================================
- * Upload & History Logic
- * ========================================================================= */
+// --- UPLOAD & RESULTS LOGIC ---
 
-const resultsEl = document.getElementById('detection-results');
-const videoPlayerEl = document.getElementById('video-player-container');
-const audioPlayerEl = document.getElementById('audio-player-container');
+/**
+ * Stops the currently playing audio, if any.
+ */
+function stopCurrentAudio() {
+    if (currentAudio) {
+        currentAudio.pause();
+        currentAudio.src = ''; // Detach source
+        currentAudio = null;
+    }
+}
 
+/**
+ * Clears the results and players from the upload page.
+ */
 function clearResults() {
-  resultsEl.textContent = '';
-  videoPlayerEl.innerHTML = '';
-  audioPlayerEl.innerHTML = '';
+    document.getElementById('detection-results').innerHTML = '';
+    document.getElementById('video-player-container').innerHTML = '';
+    document.getElementById('audio-player-container').innerHTML = '';
 }
 
-function showLoading(message) {
-  clearResults();
-  resultsEl.textContent = message;
+/**
+ * Creates and plays the audio/video results.
+ * @param {string} job_id - The ID of the processing job.
+ * @param {string} announcement - The text to speak.
+ */
+function playAudioFeedback(job_id, announcement) {
+    stopCurrentAudio(); // Stop any previous media
+    clearResults();
+
+    const videoContainer = document.getElementById('video-player-container');
+    const audioContainer = document.getElementById('audio-player-container');
+    
+    // --- Create Video Player ---
+    const videoUrl = `${API_URL}/results/${job_id}/final_video.mp4`;
+    videoContainer.innerHTML = `
+        <h3 class="text-lg font-bold text-teal-700 mb-2">Processed Video</h3>
+        <video controls muted playsinline class="w-full rounded-lg shadow-md bg-gray-100" src="${videoUrl}" aria-label="Processed video with object detections">
+            Your browser does not support the video tag.
+        </video>
+    `;
+
+    // --- Create Audio Player ---
+    const audioUrl = `${API_URL}/results/${job_id}/final_audio.mp3`;
+    audioContainer.innerHTML = `
+        <h3 class="text-lg font-bold text-teal-700 mb-2">Audio Description</h3>
+        <audio controls class="w-full" src="${audioUrl}" aria-label="Audio description of detections">
+            Your browser does not support the audio tag.
+        </audio>
+    `;
+    
+    const audio = audioContainer.querySelector('audio');
+    currentAudio = audio; // Store reference
+
+    // --- FIX: Play audio only AFTER announcement ---
+    speak(announcement, {}, () => {
+        // This callback runs after 'speak' is finished
+        if (currentAudio) {
+            currentAudio.play().catch(e => console.warn("Audio play failed:", e));
+        }
+    });
 }
 
-function showResults(job_id) {
-  clearResults();
-  const videoUrl = `${API_URL}/results/${job_id}/final_video.mp4`;
-  const audioUrl = `${API_URL}/results/${job_id}/final_audio.mp3`;
-
-  // 1. Show Processed Video
-  videoPlayerEl.innerHTML = `
-    <h3 class="text-lg font-bold text-teal-700 mb-2">Processed Video</h3>
-    <video controls muted playsinline class="w-full rounded-lg shadow-md bg-gray-100" src="${videoUrl}" aria-label="Processed video with object detections">
-      Your browser does not support the video tag.
-    </video>
-  `;
-
-  // 2. Show Audio Player
-  audioPlayerEl.innerHTML = `
-    <h3 class="text-lg font-bold text-teal-700 mb-2">Audio Description</h3>
-    <audio controls autoplay class="w-full" src="${audioUrl}" aria-label="Audio description of detected objects">
-      Your browser does not support the audio element.
-    </audio>
-  `;
-  
-  // 3. Announce success
-  speak('Processing complete. The audio description is now playing.');
-}
-
+/**
+ * Handles the video upload process.
+ */
 async function handleVideoUpload() {
-  const fileInput = document.getElementById('video-input');
-  const file = fileInput.files[0];
-  if (!file) {
-    speak('Please select a video file first.');
+  const videoInput = document.getElementById('video-input');
+  const resultsDiv = document.getElementById('detection-results');
+  
+  if (videoInput.files.length === 0) {
+    speak("Please select a video file first.");
     return;
   }
-
+  
+  const file = videoInput.files[0];
   const token = localStorage.getItem('authToken');
-  if (!token) {
-    speak('You are not logged in. Please log in to upload.');
-    showPage('login');
-    return;
-  }
-
-  showLoading('Uploading and processing... This may take a moment.');
   const formData = new FormData();
   formData.append('video', file);
+  
+  speak("Uploading and processing... This may take a moment.");
+  resultsDiv.textContent = 'Uploading and processing... This may take a moment.';
 
   try {
     const response = await fetch(`${API_URL}/upload`, {
       method: 'POST',
       headers: {
-        'Authorization': `Bearer ${token}`,
+        'Authorization': `Bearer ${token}`
       },
       body: formData,
     });
-
+    
     const data = await response.json();
+    
     if (!response.ok) {
-      throw new Error(data.message || 'Upload failed.');
+      speak(data.message || "Upload failed.");
+      resultsDiv.textContent = `Error: ${data.message || 'Unknown error'}`;
+      return;
     }
     
-    // Success! Show the results.
-    showResults(data.job_id);
+    // Success
+    resultsDiv.textContent = ''; // Clear processing message
+    playAudioFeedback(data.job_id, "Processing complete. Playing results.");
 
   } catch (error) {
     console.error('Upload failed:', error);
-    speak(`Upload failed. ${error.message}`);
-    showLoading(`Upload failed. ${error.message}`);
+    speak("Upload failed.");
+    resultsDiv.textContent = 'Upload failed. Could not connect to the server.';
   }
 }
 
-async function loadHistory() {
-  const token = localStorage.getItem('authToken');
-  if (!token) return;
-
-  const historyList = document.getElementById('history-list');
-  historyList.innerHTML = '<li>Loading history...</li>';
-
-  try {
-    const response = await fetch(`${API_URL}/history`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
-    if (!response.ok) throw new Error('Failed to fetch history.');
-
-    const items = await response.json();
-    if (items.length === 0) {
-      historyList.innerHTML = '<li>You have no upload history.</li>';
-      return;
-    }
-
-    historyList.innerHTML = items.map(item => `
-      <li class="p-4 bg-teal-50 rounded-lg shadow-sm border border-teal-100">
-        <p class="font-bold text-teal-800">${item.originalName}</p>
-        <p class="text-sm text-teal-700 mb-3">${new Date(item.timestamp).toLocaleString()}</p>
-        <button data-jobid="${item.job_id}" class="play-history-btn bg-teal-600 text-white py-2 px-4 rounded-full font-bold text-sm hover:bg-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-400">
-          Play Results
-        </button>
-      </li>
-    `).join('');
-
-    // Add event listeners to new buttons
-    document.querySelectorAll('.play-history-btn').forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const jobId = e.target.dataset.jobid;
-        showPage('upload'); // Go to upload page
-        speak(`Loading results for job ${jobId}.`);
-        showResults(jobId); // Show results
-      });
-    });
-
-  } catch (error) {
-    console.error('Failed to load history:', error);
-    historyList.innerHTML = `<li>Error loading history: ${error.message}</li>`;
-  }
-}
-
+/**
+ * Plays the demo audio.
+ */
 function playDemo() {
-  clearResults();
-  const demoVideoUrl = 'https://placehold.co/1280x720/E6FFFA/38B2AC?text=Demo+Video+Placeholder';
-  const demoAudioUrl = `${API_URL}/demo/demo_audio.mp3`;
+    stopCurrentAudio();
+    clearResults();
+    
+    const audioContainer = document.getElementById('audio-player-container');
+    const audioUrl = `${API_URL}/demo/demo_audio.mp3`;
+    
+    audioContainer.innerHTML = `
+        <h3 class="text-lg font-bold text-teal-700 mb-2">Demo Audio Description</h3>
+        <audio controls class="w-full" src="${audioUrl}" aria-label="Demo audio description">
+            Your browser does not support the audio tag.
+        </audio>
+    `;
+    
+    const audio = audioContainer.querySelector('audio');
+    currentAudio = audio; // Store reference
 
-  // 1. Show Demo Video
-  videoPlayerEl.innerHTML = `
-    <h3 class="text-lg font-bold text-teal-700 mb-2">Demo Video</h3>
-    <video controls muted playsinline class="w-full rounded-lg shadow-md bg-gray-100" src="${demoVideoUrl}" aria-label="Demo video placeholder">
-      Your browser does not support the video tag.
-    </Vvideo>
-  `;
+    // --- FIX: Play audio only AFTER announcement ---
+    speak("Starting demo... Playing results.", {}, () => {
+         if (currentAudio) {
+            currentAudio.play().catch(e => console.warn("Audio play failed:", e));
+        }
+    });
+}
 
-  // 2. Show Demo Audio
-  audioPlayerEl.innerHTML = `
-    <h3 class="text-lg font-bold text-teal-700 mb-2">Demo Audio Description</h3>
-    <audio controls autoplay class="w-full" src="${demoAudioUrl}" aria-label="Demo audio description">
-      Your browser does not support the audio element.
-    </audio>
-  `;
-  speak('Playing demo results.');
+// --- HISTORY LOGIC ---
+
+/**
+ * Fetches and displays the user's upload history.
+ */
+async function loadHistory() {
+    const historyList = document.getElementById('history-list');
+    const token = localStorage.getItem('authToken');
+    historyList.innerHTML = '<li>Loading history...</li>';
+
+    try {
+        const response = await fetch(`${API_URL}/history`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+        
+        if (!response.ok) {
+            throw new Error('Failed to fetch history');
+        }
+        
+        const historyItems = await response.json();
+        
+        if (historyItems.length === 0) {
+            historyList.innerHTML = `<li>Your history is empty.</li>`;
+            speak('Your history is empty.');
+            return;
+        }
+        
+        historyList.innerHTML = ''; // Clear loading message
+        historyItems.forEach(item => {
+            const li = document.createElement('li');
+            li.className = 'p-4 bg-gray-50 rounded-lg shadow-sm border border-gray-200 flex justify-between items-center';
+            
+            const textDiv = document.createElement('div');
+            const fileName = document.createElement('span');
+            fileName.className = 'font-bold text-teal-800';
+            fileName.textContent = item.originalName;
+            
+            const dateSpan = document.createElement('span');
+            dateSpan.className = 'block text-sm text-gray-600';
+            dateSpan.textContent = new Date(item.timestamp).toLocaleString();
+            
+            textDiv.appendChild(fileName);
+            textDiv.appendChild(dateSpan);
+            
+            const playButton = document.createElement('button');
+            playButton.className = 'bg-teal-600 text-white py-2 px-4 rounded-full font-bold hover:bg-teal-700 transition-all';
+            playButton.textContent = 'Play Audio';
+            playButton.setAttribute('aria-label', `Play results for ${item.originalName}`);
+            playButton.onclick = () => {
+                speak(`Loading and playing results for ${item.originalName}`);
+                showPage('upload');
+                // Pass the announcement to be spoken *before* playing
+                playAudioFeedback(item.job_id, "Processing complete. Playing results.");
+            };
+            
+            li.appendChild(textDiv);
+            li.appendChild(playButton);
+            historyList.appendChild(li);
+        });
+        speak("History loaded.");
+
+    } catch (error) {
+        console.error('History load failed:', error);
+        historyList.innerHTML = `<li>Could not load history.</li>`;
+        speak("Could not load history.");
+    }
 }
 
 
-/* =========================================================================
- * Event Listeners and Initialization
- * ========================================================================= */
+// --- INITIALIZATION ---
 
 window.addEventListener('load', () => {
   bindMicButtons();
 
+  // --- Form Listeners ---
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const user = e.target.username.value.trim();
@@ -608,7 +716,6 @@ window.addEventListener('load', () => {
     }
   });
 
-  // UPDATED: Now sends language
   document.getElementById('register-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const user = e.target.username.value.trim();
@@ -623,6 +730,7 @@ window.addEventListener('load', () => {
     }
   });
 
+  // --- Navigation Listeners ---
   document.getElementById('to-register').addEventListener('click', () => showPage('register'));
   document.getElementById('to-login').addEventListener('click', () => showPage('login'));
   
@@ -645,24 +753,35 @@ window.addEventListener('load', () => {
     else showPage('login');
   });
 
+  // --- Voice & Upload Listeners ---
   voiceNavBtn.addEventListener('click', startVoiceNavigation);
+  
+  document.getElementById('upload-btn').addEventListener('click', handleVideoUpload);
+  document.getElementById('demo-btn').addEventListener('click', playDemo);
+  
   document.body.addEventListener('keydown', (e) => {
+    // --- THIS IS THE FIX ---
+    // Allow 'V' and 'R' keys even when logged out
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
     if (e.key.toLowerCase() === 'v') startVoiceNavigation();
     if (e.key.toLowerCase() === 'r') readCurrentPageElements();
   });
   
-  document.getElementById('upload-btn').addEventListener('click', handleVideoUpload);
-  document.getElementById('demo-btn').addEventListener('click', playDemo);
-
   // --- Initial Page Load ---
   if (isLoggedIn()) {
+    // Manually set stored lang/name for this session
+    const lang = localStorage.getItem('userLang');
+    const user = localStorage.getItem('username');
+    if(lang && user) {
+        speak(`Welcome back, ${user}.`);
+    } else {
+        // Fallback if local storage is weird
+        speak("Welcome back.");
+    }
     showPage('home');
-    const welcomeUser = localStorage.getItem('username') || '';
-    speak(`Welcome back, ${welcomeUser}.`);
   } else {
+    updateNavUI(); // Hide buttons
     showPage('login');
-    speak('Welcome to Assistive Vision. Please log in or register.');
   }
 });
 

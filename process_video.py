@@ -6,12 +6,11 @@ import json
 import subprocess  # For the FFmpeg video pipe
 import re          # For text replacements
 import time        # For the retry delay
-from gtts import gTTS         # NEW: Using gTTS again
-from pydub import AudioSegment # NEW: For merging gTTS files
+from gtts import gTTS         # Using gTTS
+from pydub import AudioSegment
 from ultralytics import YOLO
 
-# --- NEW: Translation dictionary (NOW WITH NAMES AND POSITIONS) ---
-# ... (existing translation dictionary) ...
+# --- Translation dictionary (names + positions + templates) ---
 translations = {
     # 1. Sentence Templates
     'WARN_CAR_FRONT': {
@@ -25,7 +24,7 @@ translations = {
         'te': 'ఒక {name} {position} ఉంది.'
     },
     'WARN_TRUCK_FRONT': {
-         'en': 'Warning, {name} {position}. Do not move forward.',
+        'en': 'Warning, {name} {position}. Do not move forward.',
         'hi': 'चेतावनी, {name} {position}. आगे मत बढ़ो।',
         'te': 'హెచ్చరిక, {name} {position}. ముందుకు వెళ్లవద్దు.'
     },
@@ -35,7 +34,7 @@ translations = {
         'te': 'ఒక {name} {position} ఉంది.'
     },
     'WARN_BUS_FRONT': {
-         'en': 'Warning, {name} {position}. Do not move forward.',
+        'en': 'Warning, {name} {position}. Do not move forward.',
         'hi': 'चेतावनी, {name} {position}. आगे मत बढ़ो।',
         'te': 'హెచ్చరిక, {name} {position}. ముందుకు వెళ్లవద్దు.'
     },
@@ -46,7 +45,7 @@ translations = {
     },
     'PERSON_POS': {
         'en': 'Person {position}, be aware.',
-        'hi': 'व्यक्ति {position}, सावधान रहें।', # Name is part of template now
+        'hi': 'व्यक्ति {position}, सावधान रहें।',
         'te': 'ఒక వ్యక్తి {position} ఉన్నారు, జాగ్రత్తగా ఉండండి.'
     },
     'OTHER_OBJ': {
@@ -75,44 +74,38 @@ translations = {
     # 3. Object Name Keywords
     'NAME_KEYS': {
         'en': {'person': 'person', 'car': 'car', 'truck': 'truck', 'bus': 'bus'},
-        'hi': {'person': 'व्यक्ति', 'car': 'गाड़ी', 'truck': 'ट्रक', 'bus': 'बस'},
+        'hi': {'person': 'व्यक्ति', 'car': 'गाड़ी', 'truck': 'ट्रक', 'bus': 'बस'},
         'te': {'person': 'వ్యక్తి', 'car': 'కారు', 'truck': 'ట్రక్', 'bus': 'బస్సు'}
     }
 }
 
-# --- NEW: Helper to get translated string ---
 def get_translation(key, lang, **kwargs):
-# ... (existing get_translation function) ...
-    """Gets a translated string, falling back to English."""
+    """Gets a translated string, falling back to English. Safely injects kwargs."""
     if key not in translations:
         return "Translation key not found."
-    
     if lang not in translations[key]:
-        lang = 'en' # Default to English if lang not found
-        
-    return translations[key][lang].format(**kwargs)
+        lang = 'en'
+    template = translations[key][lang]
+    # Use format_map with a default dict to avoid KeyError if some kwargs missing
+    class Default(dict):
+        def __missing__(self, k): return '{' + k + '}'
+    return template.format_map(Default(kwargs))
 
-# --- NEW: Helper to translate object names ---
 def translate_name(name, lang):
-# ... (existing translate_name function) ...
     """Translates a common object name, falling back to the original name."""
+    if not name:
+        return name
     name_lower = name.lower()
-    # Get the name map for the language, default to English map, then to an empty map
     name_map = translations['NAME_KEYS'].get(lang, translations['NAME_KEYS'].get('en', {}))
-    # Return the translated name, or the original name if not found
     return name_map.get(name_lower, name)
 
-
 def process_video_and_generate_audio(input_video_path, lang_code='en'):
-# ... (existing code) ...
     job_id = str(uuid.uuid4())
     base_dir = os.path.dirname(os.path.abspath(__file__))
 
-    # Construct paths relative to the script's location
     model4_path = os.path.join(base_dir, "models", "best (4).pt")
     model5_path = os.path.join(base_dir, "models", "best (5).pt")
     
-    # Output paths
     results_dir = os.path.join(base_dir, "results", job_id)
     audio_temp_dir = os.path.join(results_dir, "temp_audio")
     final_audio_path = os.path.join(results_dir, "final_audio.mp3")
@@ -120,7 +113,7 @@ def process_video_and_generate_audio(input_video_path, lang_code='en'):
 
     os.makedirs(audio_temp_dir, exist_ok=True)
 
-    # --- 2. LOAD ALL 2 MODELS ---
+    # Load models
     try:
         print("⚙ Loading model 1...")
         model4 = YOLO(model4_path)
@@ -132,14 +125,14 @@ def process_video_and_generate_audio(input_video_path, lang_code='en'):
         return {"status": "error", "message": f"Error loading YOLO models: {e}"}
 
     cap = cv2.VideoCapture(input_video_path)
-# ... (existing code) ...
+    if not cap.isOpened():
+        return {"status": "error", "message": "Cannot open video file."}
+
     frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    fps = cap.get(cv2.CAP_PROP_FPS)
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25
     frame_count = 0
-    
-    # --- VIDEO FIX: Setup FFmpeg subprocess pipe (WORKING) ---
-# ... (existing ffmpeg_cmd) ...
+
     ffmpeg_cmd = [
         'ffmpeg', '-y', '-f', 'rawvideo', '-vcodec', 'rawvideo',
         '-s', f'{frame_width}x{frame_height}',
@@ -147,34 +140,30 @@ def process_video_and_generate_audio(input_video_path, lang_code='en'):
         '-i', '-', '-an', '-vcodec', 'libx264',
         '-pix_fmt', 'yuv420p', final_video_path
     ]
-    
     ffmpeg_process = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    
-    last_known_detections = []
-    all_alerts = [] # List to store all translated alert strings
 
-    # --- HELPER FUNCTIONS ---
+    last_known_detections = []
+    all_alerts = []
+
     def get_natural_position(frame_width, frame_height, bbox, lang):
-# ... (existing get_natural_position function) ...
         """Calculates natural language position IN THE SPECIFIED LANGUAGE."""
         x1, y1, x2, y2 = bbox
         obj_cx = (x1 + x2) / 2
-        
-        # Get the correct translation map for the language
         pos_map = translations['POSITION_KEYS'].get(lang, translations['POSITION_KEYS']['en'])
 
         horizontal_pos = pos_map['left'] if obj_cx < frame_width * 0.4 else pos_map['right'] if obj_cx > frame_width * 0.6 else ""
         proximity = pos_map['front'] if y2 > frame_height * 0.75 else pos_map['ahead'] if y2 > frame_height * 0.5 else pos_map['far']
-        
-        position_text = f"{proximity} {pos_map['and']} {horizontal_pos}" if horizontal_pos else proximity
-        
-        # Return the fully translated position string
+
+        if horizontal_pos:
+            position_text = f"{proximity} {pos_map['and']} {horizontal_pos}"
+        else:
+            position_text = proximity
+
         return position_text
 
     def get_alert_key(object_name, position_text_en):
-# ... (existing get_alert_key function) ...
         """Generates a translation key based on object name and ENGLISH position."""
-        name_lower = object_name.lower()
+        name_lower = (object_name or "").lower()
         if 'car' in name_lower:
             return 'WARN_CAR_FRONT' if "front" in position_text_en else 'CAR_POS'
         elif 'truck' in name_lower:
@@ -184,139 +173,142 @@ def process_video_and_generate_audio(input_video_path, lang_code='en'):
         elif 'person' in name_lower or 'pedestrian' in name_lower:
             return 'PERSON_POS'
         else:
-            # Return a tuple for other objects
             return 'OTHER_OBJ'
 
     while cap.isOpened():
-# ... (existing code) ...
         ret, frame = cap.read()
         if not ret: break
         frame_count += 1
 
-        # --- SPEED BOOST: Process every 30th frame instead of 20th ---
+        # Process every 30th frame
         if frame_count % 30 == 0:
             all_detections = []
-            
-            # --- Run Model 1 (best 4) ---
-# ... (existing model 1 prediction) ...
-            results_m4 = model4.predict(frame, conf=0.4, verbose=False)
-            for r in results_m4:
-                for box in r.boxes:
-                    all_detections.append({"bbox": box.xyxy[0].tolist(), "name": model4.names[int(box.cls[0])]})
 
-            # --- Run Model 2 (best 5) ---
-# ... (existing model 2 prediction) ...
-            results_m5 = model5.predict(frame, conf=0.4, verbose=False)
-            for r in results_m5:
-                for box in r.boxes:
-                     all_detections.append({"bbox": box.xyxy[0].tolist(), "name": model5.names[int(box.cls[0])]})
+            # Run model 1
+            try:
+                results_m4 = model4.predict(frame, conf=0.4, verbose=False)
+                for r in results_m4:
+                    for box in r.boxes:
+                        all_detections.append({"bbox": box.xyxy[0].tolist(), "name": model4.names[int(box.cls[0])]})
+            except Exception as e:
+                print(f"Model4 predict error: {e}")
 
-            last_known_detections = all_detections # For drawing
-            
+            # Run model 2
+            try:
+                results_m5 = model5.predict(frame, conf=0.4, verbose=False)
+                for r in results_m5:
+                    for box in r.boxes:
+                        all_detections.append({"bbox": box.xyxy[0].tolist(), "name": model5.names[int(box.cls[0])]})
+            except Exception as e:
+                print(f"Model5 predict error: {e}")
+
+            last_known_detections = all_detections
+
             closest_object = max(all_detections, key=lambda det: (det["bbox"][2] - det["bbox"][0]) * (det["bbox"][3] - det["bbox"][1]), default=None)
 
             if closest_object:
-# ... (existing translation logic) ...
-                # --- NEW TRANSLATION LOGIC ---
-                
-                # 1. Get object's English name
+                # 1. English name
                 name_en = closest_object["name"]
-                
-                # 2. Get object's English position (to check for "front")
+
+                # 2. English position (for logic)
                 pos_text_en = get_natural_position(frame_width, frame_height, closest_object["bbox"], 'en')
-                
-                # 3. Get object's TRANSLATED position (for audio)
+
+                # 3. Translated position (for audio)
                 pos_text_lang = get_natural_position(frame_width, frame_height, closest_object["bbox"], lang_code)
 
-                # 4. Get the correct sentence template key
+                # 4. Alert key
                 alert_key = get_alert_key(name_en, pos_text_en)
-                
-                # 5. Get the object's TRANSLATED name (for audio)
+
+                # 5. Translated name
                 name_lang = translate_name(name_en, lang_code)
-                
-                # 6. Assemble the final translated text
+
+                # 6. Assemble final translated text (always in user's language)
                 if alert_key == 'PERSON_POS':
-                    # Person template doesn't need {name}
                     translated_text = get_translation(alert_key, lang_code, position=pos_text_lang)
                 else:
                     translated_text = get_translation(alert_key, lang_code, name=name_lang, position=pos_text_lang)
-                
+
+                # Append only translated text (language-safe)
                 all_alerts.append(translated_text)
             else:
+                # Path clear message in user's language
                 all_alerts.append(get_translation('PATH_CLEAR', lang_code))
 
-        # Draw boxes on *every* frame
-# ... (existing drawing loop) ...
+        # Draw boxes on every frame using last_known_detections
         for det in last_known_detections:
-            x1, y1, x2, y2 = [int(v) for v in det["bbox"]] 
-            name = det["name"]
-            color = (0, 255, 0) # Green
-            if 'car' in name.lower() or 'truck' in name.lower() or 'bus' in name.lower(): color = (0, 0, 255) # Red
-            elif 'person' in name.lower(): color = (0, 255, 255) # Yellow
-            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-            cv2.rectangle(frame, (x1, y1 - 20), (x1 + len(name) * 10, y1), color, -1)
-            cv2.putText(frame, name, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2)
-        
+            try:
+                x1, y1, x2, y2 = [int(v) for v in det["bbox"]]
+                name = det["name"]
+                color = (0, 255, 0) # Green
+                nlow = name.lower()
+                if 'car' in nlow or 'truck' in nlow or 'bus' in nlow: color = (0, 0, 255)
+                elif 'person' in nlow: color = (0, 255, 255)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                cv2.rectangle(frame, (x1, y1 - 20), (x1 + max(60, len(name) * 10), y1), color, -1)
+                cv2.putText(frame, name, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 2)
+            except Exception:
+                pass
+
         try:
-# ... (existing ffmpeg stdin write) ...
             ffmpeg_process.stdin.write(frame.tobytes())
         except (IOError, BrokenPipeError):
             print("Warning: FFmpeg pipe broke. Stopping video write.")
             break
 
     cap.release()
-# ... (existing ffmpeg close) ...
-    ffmpeg_process.stdin.close()
-    ffmpeg_process.wait()
+    try:
+        ffmpeg_process.stdin.close()
+        ffmpeg_process.wait()
+    except Exception:
+        pass
 
-    # --- 5. AUDIO FIX: Process all alerts at the END using gTTS with retry ---
-# ... (existing audio generation logic) ...
+    # --- AUDIO: Process all alerts at the END using gTTS (user language) ---
     if not all_alerts:
         unique_alerts = [get_translation('PATH_CLEAR', lang_code)]
     else:
+        # Remove only consecutive duplicates so that repeated immediate same messages aren't spammy
         unique_alerts = []
-        last_alert = ""
+        last_alert = None
         for alert in all_alerts:
             if alert != last_alert:
                 unique_alerts.append(alert)
                 last_alert = alert
-    
-    print(f"⚙ Generating {len(unique_alerts)} unique audio segments...")
-    
+
+    print(f"⚙ Generating {len(unique_alerts)} unique audio segments in '{lang_code}'...")
     temp_audio_files = []
     combined_audio = AudioSegment.empty()
 
     try:
         for i, text in enumerate(unique_alerts):
             tts_file = os.path.join(audio_temp_dir, f"seg_{i:04d}.mp3")
-            
-            # --- ROBUST RETRY LOGIC ---
+
             retries = 3
             while retries > 0:
                 try:
+                    # Generate TTS in specified language
                     tts = gTTS(text=text, lang=lang_code)
                     tts.save(tts_file)
-                    
-                    # Load and append
+
                     seg = AudioSegment.from_mp3(tts_file)
-                    combined_audio += seg + AudioSegment.silent(duration=700) # Add pause
-                    
+                    combined_audio += seg + AudioSegment.silent(duration=700)
                     temp_audio_files.append(tts_file)
                     print(f"  ✅ Segment {i+1}/{len(unique_alerts)} created.")
-                    break # Success, exit retry loop
-                
+                    break
                 except Exception as e:
-                    if "429" in str(e): # Rate limit error
-                        print(f"  ⏳ Rate limit hit. Sleeping for 5 seconds... ({retries} retries left)")
+                    # Try to detect rate limit or network issue
+                    err_str = str(e).lower()
+                    retries -= 1
+                    if '429' in err_str or 'rate' in err_str or 'timed out' in err_str:
+                        print(f"  ⏳ Rate limit/network issue. Sleeping for 5s... ({retries} retries left)")
                         time.sleep(5)
-                        retries -= 1
                     else:
-                        raise e # Raise other errors
-            
-            if retries == 0:
-                print(f"  ❌ Failed to generate segment {i} after 3 retries. Skipping.")
+                        print(f"  ❌ gTTS error for segment {i}: {e}")
+                        break
 
-        # Export the final combined audio
+            if retries == 0:
+                print(f"  ❌ Failed to generate segment {i} after retries. Skipping.")
+
+        # Export the combined audio
         combined_audio.export(final_audio_path, format="mp3")
         print("✅ Final audio file created (online).")
 
@@ -325,45 +317,36 @@ def process_video_and_generate_audio(input_video_path, lang_code='en'):
         try:
             tts = gTTS(text=get_translation('AUDIO_FAIL', lang_code), lang=lang_code)
             tts.save(final_audio_path)
-        except Exception:
-            pass # Failed to create fallback
-    
+        except Exception as e2:
+            print(f"Also failed to create fallback TTS: {e2}")
+
     finally:
-        # Clean up temp files
         for f in temp_audio_files:
             try: os.remove(f)
             except Exception: pass
 
-    # --- Final check to make sure video was created ---
-# ... (existing final check) ...
+    # Final checks for video/audio existence
     if not os.path.exists(final_video_path) or os.path.getsize(final_video_path) == 0:
-        return {
-            "status": "error",
-            "message": "Processed video file was not created or is empty. Check FFmpeg install."
-        }
+        return {"status": "error", "message": "Processed video file was not created or is empty. Check FFmpeg install."}
+    if not os.path.exists(final_audio_path) or os.path.getsize(final_audio_path) == 0:
+        return {"status": "error", "message": "Final audio file was not created."}
 
     return {
-# ... (existing return) ...
         "status": "success",
         "job_id": job_id,
         "final_audio": final_audio_path,
         "final_video": final_video_path
     }
 
-
 if __name__ == "__main__":
-# ... (existing main block) ...
     if len(sys.argv) > 2:
-        # Script is called with language
         video_path_arg = sys.argv[1]
         lang_code_arg = sys.argv[2]
         data = process_video_and_generate_audio(video_path_arg, lang_code_arg)
         print(json.dumps(data))
     elif len(sys.argv) > 1:
-        # Script is called without language (fallback to 'en')
         video_path_arg = sys.argv[1]
-        data = process_video_and_generate_audio(video_path_arg) # Defaults to 'en'
+        data = process_video_and_generate_audio(video_path_arg)
         print(json.dumps(data))
     else:
         print(json.dumps({"status": "error", "message": "No video file path provided"}))
-
