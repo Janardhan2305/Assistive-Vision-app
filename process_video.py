@@ -103,8 +103,8 @@ def process_video_and_generate_audio(input_video_path, lang_code='en'):
     job_id = str(uuid.uuid4())
     base_dir = os.path.dirname(os.path.abspath(__file__))
 
-    model4_path = os.path.join(base_dir, "models", "best (4).pt")
-    model5_path = os.path.join(base_dir, "models", "best (5).pt")
+    model4_path = os.path.join(base_dir, "models", "best (6).pt")
+    model5_path = os.path.join(base_dir, "models", "yolov8m.pt")
     
     results_dir = os.path.join(base_dir, "results", job_id)
     audio_temp_dir = os.path.join(results_dir, "temp_audio")
