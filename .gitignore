@@ -122,7 +122,9 @@ $RECYCLE.BIN/
 # =========================
 
 # Model weights (large files)
-models/*.pt
+models/
+*.pt
+*.onnx
 
 # Results and output data
 results/
@@ -131,4 +133,22 @@ results/
 uploads/
 
 # Temporary analysis files
+allfiles.txt
+# Node
+node_modules/
+
+# Python
+__pycache__/
+*.pyc
+
+# YOLO models
+*.pt
+*.onnx
+yolov8*_saved_model/
+
+# uploads/results
+uploads/
+results/
+
+# other
 allfiles.txt
